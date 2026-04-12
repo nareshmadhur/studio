@@ -21,6 +21,13 @@ Current confirmed implementation decisions:
 - first preset importer: `Groww`
 - UI direction: `dense professional product UI with guided storyline`
 
+Current milestone position:
+
+- Sprint 1 has pulled the SaaS foundation forward because durable import history is required for trust.
+- Workstreams A and B are the foundation currently being implemented: authentication, one workspace, Supabase persistence, canonical import records, row-level validation storage, and reusable mapping-template storage.
+- XLSX ingestion and the Groww preset path are early slices of Workstreams C and D, but the full mapping wizard, import review UI, and template manager are still ahead.
+- The immediate next product milestone is `Import Review and Trust Issues`, before expanding to more brokers.
+
 ## Executive Summary
 
 InvestView should evolve into an India-first portfolio intelligence SaaS for retail investors with holdings spread across multiple brokers and account statements.
@@ -37,48 +44,62 @@ AI should not be the centerpiece of v1. It should be added only after the data m
 
 ### What the current project already does
 
-- Uploads CSV files from the main dashboard
+- Routes users through Supabase authentication before the dashboard and admin surfaces
+- Creates or loads one default workspace for the signed-in user
+- Uploads CSV and XLSX files from the main dashboard
 - Supports two input modes: `default` and `groww`
 - Parses transactions client-side
+- Converts Groww-like XLSX workbooks into the existing import parser path using header aliases
 - Fetches live prices through a server action using Yahoo Finance
 - Computes a basic holdings view
 - Shows KPI cards, transaction tables, and a yearly activity chart
 - Includes an admin/debug panel with parsing logs and price-fetch summaries
-- Stores data locally in browser `localStorage`
+- Persists import files, import jobs, mapping templates, row-level validation output, securities, holdings, and transactions in Supabase
 - Generates a lightweight AI text summary using Genkit
 
 ### What the project currently is
 
-The current app is a local-first prototype for a portfolio CSV parser and visualizer.
+The current app is transitioning from a local-first prototype into the first SaaS import foundation.
 
-It is not yet a SaaS foundation because it does not currently include:
+It now has the first layer of SaaS infrastructure:
 
 - authentication
 - durable backend persistence
 - user accounts or workspaces
 - import history
-- background processing
 - normalized financial data storage
+
+It is not yet a trustworthy v1 product because it still does not include:
+
+- productized mapping-template management
+- import review before commit
+- explicit accounting warnings for unmatched transaction history
+- background processing
+- raw file archival in object storage
 - production-grade portfolio accounting rules
 
 ### Strengths in the current implementation
 
 - The end-to-end loop is tangible and easy to understand
+- The app now has a persisted workspace and import history foundation instead of only browser memory
+- The canonical import tables support row-level traceability from source files into normalized records
+- Saved mapping-template storage exists in the backend and can support broker/template management
 - The parsing logs are helpful for debugging input quality problems
 - The UI already demonstrates the core mental model of upload -> parse -> enrich -> inspect
 - The project has a good starting point for interactive portfolio drilldowns
 
 ### Critical product and engineering gaps
 
-- Import reliability is low because parsing currently uses string splitting instead of a robust CSV/XLSX parser
-- Excel import does not exist yet
+- Import reliability is still limited because CSV parsing is not yet using a robust RFC-compliant parser
+- Excel import exists as a workbook reader, but sheet selection and preview are not productized yet
 - Generic column mapping does not exist yet
-- The Groww schema is hardcoded, even though the docs imply configurable schema support
+- Mapping templates are persisted, but the admin UI does not yet let users view, edit, clone, or test them
+- The Groww schema is still mostly preset-driven, even though the product direction requires configurable broker templates
 - The default parser treats every row as a `BUY`, which makes realized P&L untrustworthy
 - Holdings-only data and transaction-history data are not clearly separated as different trust levels
+- Sell transactions with missing buys, sell-before-buy cases, and more-sells-than-buys cases are not yet surfaced as import issues
 - The AI feature asks for insights that are not grounded in available data such as sectors, benchmarks, or risk categories
-- The app is still local-only and cannot support a multi-device SaaS workflow
-- The current repo has build-health drift and configuration issues that should be cleaned up before major expansion
+- The current repo still needs test coverage before parser/accounting behavior can be trusted
 - There are no automated tests covering import, accounting, or KPI correctness
 
 ### Current trust rating by capability
@@ -86,10 +107,11 @@ It is not yet a SaaS foundation because it does not currently include:
 | Capability | Current Status | Trust Level | Notes |
 | --- | --- | --- | --- |
 | Unrealized P&L from parsed holdings | Partially implemented | Medium | Depends on parser correctness and live price quality |
-| Realized P&L | Partially implemented | Low | Not robust across input formats and accounting cases |
-| Generic import | Not implemented | Low | Only narrow CSV assumptions exist |
-| Excel import | Not implemented | Low | Required for v1 direction |
-| Multi-broker consolidation | Not implemented as a normalized system | Low | Prototype can accept files, but not account-level consolidation |
+| Realized P&L | Partially implemented | Low | Not robust across missing cost-basis, sell-before-buy, and lot-matching cases |
+| Generic import | Partially implemented | Low | Default CSV/XLSX path exists, but generic mapping UI does not |
+| Excel import | Partially implemented | Medium-low | XLSX reader exists, but sheet selection and preview are not productized |
+| Template memory | Backend implemented, UI missing | Medium-low | Supabase mapping templates exist but cannot yet be managed in admin |
+| Multi-broker consolidation | Data foundation started | Low | Normalized records exist, but account/broker modeling and UX are incomplete |
 | Explainable math | Partially implemented | Medium | Some breakdowns exist, but not lot-level accounting |
 | AI insights | Implemented as a prototype | Low | Not yet grounded enough for trust |
 
@@ -360,6 +382,65 @@ Benefits:
 - the system should validate missing fields and show errors before import commit
 - every import should create an auditable import record
 - every row should be traceable to normalized output
+
+### Template memory and broker preset management
+
+Template memory is a core part of the product, not an admin convenience. It is how InvestView becomes easier with repeat use and scales from Groww to Zerodha, Upstox, Angel One, INDmoney, and later mutual-fund statements.
+
+Current foundation:
+
+- mapping-template records exist in the backend
+- imports can be associated with a template key such as `groww` or `default`
+- CSV and XLSX imports can record the source type and detected sheet metadata
+- the Groww path can use header aliases to handle common spreadsheet drift
+
+Next product requirement:
+
+- the admin panel should list saved templates
+- users should be able to view, edit, clone, and rename mappings
+- users should be able to save a detected mapping after upload
+- each template should show broker, import kind, file type, currency, mapped fields, and last-used/import count
+- presets should be normal templates with product-owned defaults, not separate one-off parsers
+
+Recommended template lifecycle:
+
+1. `Preset template`: shipped with the product, for example Groww transaction history.
+2. `Detected mapping`: inferred from an uploaded file by matching headers.
+3. `Saved workspace template`: user-confirmed mapping stored for reuse.
+4. `Template clone`: user creates "My Zerodha export" from a preset or detected mapping.
+5. `Template fallback`: if a preset does not match, the app routes into mapping review instead of failing silently.
+
+### Import review and trust issues
+
+The next milestone should turn parser and accounting uncertainty into visible product behavior.
+
+The product should detect and store import issues such as:
+
+- sell before any known buy
+- sell quantity greater than current known quantity
+- missing cost basis for a sell
+- missing required symbol, exchange, date, quantity, or price
+- skipped non-executed rows
+- rows that are valid as transactions but cannot support trusted realized P&L
+
+Recommended issue codes:
+
+- `sell_before_buy`
+- `oversold_position`
+- `missing_cost_basis`
+- `invalid_required_value`
+- `invalid_transaction_side`
+- `skipped_order_status`
+
+Recommended behavior:
+
+- keep valid transaction records where possible
+- mark realized P&L as partial or untrusted when cost basis is missing
+- show an import review screen before commit
+- show an import issues panel in admin/import history after commit
+- show a dashboard badge when any current KPI depends on incomplete or warning-level data
+
+This is the bridge from "we parsed a file" to "we can tell the user which numbers are trustworthy."
 
 ### Recommended initial preset candidates
 
@@ -670,6 +751,23 @@ AI should not initially:
 
 ## Proposed Prioritized Implementation Plan
 
+### Current milestone alignment
+
+The implementation has intentionally pulled pieces of the SaaS backend forward into Sprint 1. This changes the plan shape slightly:
+
+- `P0 Foundation reset` and `P4 SaaS backend and persistence` are being combined for the Sprint 1 foundation because imports cannot be trusted without durable workspace records and row-level history.
+- `P1 Generic import and canonical portfolio engine` is partially started through CSV/XLSX upload, canonical import entities, and backend mapping-template storage.
+- `P5 Presets` is partially started only for Groww, but more brokers should wait until import review and template management are productized.
+- `P2 Trustworthy P&L engine` has not truly started; unmatched sells and missing cost basis must be surfaced before realized P&L can graduate from prototype to product.
+
+Immediate milestone sequence from here:
+
+1. Import review and trust issues.
+2. Admin template manager.
+3. Generic mapping wizard.
+4. Additional broker presets.
+5. FIFO and explainable realized P&L.
+
 ### P0: Foundation reset
 
 Goal:
@@ -710,6 +808,13 @@ Success criteria:
 - user can import a generic spreadsheet without code changes
 - system can distinguish holdings-only versus transaction-history workflows
 - imported data can be traced back to original rows
+- mapping-template records can be managed by a user, not only written by backend actions
+- import review catches data-quality issues before dashboard math depends on them
+
+Current status:
+
+- partially implemented through CSV/XLSX upload and canonical persistence
+- blocked on mapping UI, import review UI, and template manager
 
 ### P2: Trustworthy P&L engine
 
@@ -719,6 +824,7 @@ Goal:
 
 Deliverables:
 
+- import issue detection for missing cost basis and unmatched sells
 - FIFO lot matching for stocks and ETFs
 - current holdings reconstruction from transaction history
 - realized P&L by sale
@@ -727,6 +833,8 @@ Deliverables:
 
 Success criteria:
 
+- sell-before-buy and oversold-position cases are never silently folded into clean P&L
+- realized P&L can be marked trusted, partial, or unavailable based on import completeness
 - every major P&L number has a drilldown
 - holdings-only imports never claim authoritative realized P&L
 
@@ -819,12 +927,13 @@ The following decisions require direct input before implementation gets too deep
 
 ## Immediate Next Recommended Actions
 
-1. Clean the codebase and fix build and type health issues.
-2. Replace current parsing with a real CSV and Excel import layer.
-3. Design the canonical internal data model for holdings, transactions, lots, and imports.
-4. Implement the mapping wizard and import review flow.
-5. Build the realized and unrealized P&L engine with FIFO and explainability.
-6. Redesign the dashboard around trust, not around debug tooling.
+1. Implement import issue detection for unmatched sells, oversold positions, missing cost basis, skipped rows, and missing required values.
+2. Add an import review/issues UI in the admin/import flow so warnings are visible before and after commit.
+3. Build the admin template manager on top of `mapping_templates` so Groww, Zerodha, and custom user mappings are easy to inspect and reuse.
+4. Implement the generic mapping wizard using the same template model instead of adding broker-specific one-off code.
+5. Add parser/accounting tests for Groww XLSX, Groww CSV, oversold transactions, sell-before-buy rows, and holdings-only imports.
+6. Build the realized and unrealized P&L engine with FIFO and explainability only after incomplete cost-basis cases are visible in the product.
+7. Redesign the dashboard around trust badges and import provenance, not around debug tooling.
 
 ## References
 

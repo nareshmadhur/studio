@@ -19,6 +19,11 @@ const initialLogs = (): ParsingLogs => ({
   summary: [],
 });
 
+const parseNumericValue = (value: string | undefined) => {
+  const normalizedValue = String(value ?? '').replace(/[^0-9.-]/g, '');
+  return normalizedValue ? parseFloat(normalizedValue) : NaN;
+};
+
 const createOriginalRow = (headers: string[], data: string[]) => {
   return headers.reduce<Record<string, string>>((row, header, index) => {
     row[header || `column_${index + 1}`] = data[index] ?? '';
@@ -58,7 +63,10 @@ const parseDefault = (lines: string[]): ParseResult => {
     return { assets: [], transactions: [], error, logs, sourceRows };
   }
 
-  const headers = lines[0].split(',').map(h => h.trim());
+  const delimiter = lines[0].includes('\t') ? '\t' : ',';
+  logs.setup.push(`Detected delimiter: "${delimiter === '\t' ? 'Tab' : 'Comma'}"`);
+
+  const headers = lines[0].split(delimiter).map(h => h.trim());
   logs.setup.push(`Detected headers: ${headers.join(', ')}`);
   
   const requiredHeaders = ['Symbol', 'Exchange', 'Quantity', 'PurchasePrice', 'AssetType'];
@@ -83,7 +91,7 @@ const parseDefault = (lines: string[]): ParseResult => {
     const line = lines[i];
     if (!line.trim()) continue;
     
-    const data = line.split(',');
+    const data = line.split(delimiter);
     const rowNumber = i + 1;
     const originalRow = createOriginalRow(headers, data.map(value => value.trim()));
     const symbol = data[symbolIndex]?.trim() ?? '';
@@ -125,8 +133,8 @@ const parseDefault = (lines: string[]): ParseResult => {
       continue;
     }
 
-    const quantity = parseFloat(data[quantityIndex]);
-    const purchasePrice = parseFloat(data[purchasePriceIndex]);
+    const quantity = parseNumericValue(data[quantityIndex]);
+    const purchasePrice = parseNumericValue(data[purchasePriceIndex]);
     const date = dateIndex !== -1 && data[dateIndex] ? new Date(data[dateIndex].trim()) : new Date();
 
     if (isNaN(quantity) || isNaN(purchasePrice)) {
@@ -314,8 +322,8 @@ const parseGroww = (lines: string[]): ParseResult => {
         
         assetLogs.push({ step: `Row ${rowNumber}`, action: 'Construct Ticker', details: `Using Symbol: "${symbol}" and Exchange: "${exchange}"`, result: `Yahoo Ticker: "${assetName}"` });
 
-        const quantity = parseFloat(data[quantityIndex]);
-        const totalValue = parseFloat(data[priceIndex]);
+        const quantity = parseNumericValue(data[quantityIndex]);
+        const totalValue = parseNumericValue(data[priceIndex]);
         const type = data[typeIndex].toUpperCase();
         const dateStr = data[dateIndex];
         const date = parseGrowwDate(dateStr);

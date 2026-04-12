@@ -7,6 +7,57 @@
 - Goal: establish the product foundation and ship the first trustworthy import workflow
 - MVP phase: `P0 + P1 foundation work from product-spec`
 
+## Current Sprint 1 Status
+
+The implementation has started with the platform and data-model foundation.
+
+### Completed foundation slice
+
+- Supabase dependencies added
+- environment template added
+- authenticated route structure added
+- unauthenticated users route to sign-in
+- signed-in users can access one default workspace
+- dashboard moved behind `/dashboard`
+- admin route is protected
+- portfolio imports can persist to Supabase
+- migration added for workspaces, mapping templates, import files, import jobs, import rows, securities, holdings, and transactions
+- row-level import metadata can be stored with source row numbers and validation status
+
+### Partially completed import slice
+
+- CSV and XLSX uploads are accepted
+- Groww is the first preset path
+- XLSX workbooks are read with header-alias detection
+- mapping-template records are written to the backend
+- import source type and workbook sheet metadata can be persisted
+
+### Not complete yet
+
+- generic mapping wizard
+- admin template manager
+- import preview before commit
+- import issues UI
+- raw file archival in object storage
+- robust CSV parser for quoted comma-heavy CSV files
+- automated parser/accounting tests
+- FIFO realized P&L engine
+
+### Immediate next Sprint 1 slice
+
+The next implementation slice should be `Import Review and Trust Issues`.
+
+This means the app should detect and show:
+
+- sell before buy
+- more sells than known buys
+- missing cost basis
+- missing required fields
+- skipped rows
+- rows excluded from trusted realized P&L
+
+This should happen before adding Zerodha or other broker presets, because new broker coverage without visible trust issues will multiply hidden accounting risk.
+
 ## Sprint Goal
 
 By the end of Sprint 1, a signed-in user should be able to:
@@ -214,6 +265,12 @@ Define the normalized shape all imports will map into.
 
 Support generic file ingestion in a way that is flexible and safe.
 
+### Current status
+
+Partially implemented.
+
+The app can accept CSV and XLSX files, and the XLSX path can auto-detect common Groww-like headers. The remaining product work is the generic mapping wizard, sheet selection/preview, and validation review before import commit.
+
 ### Tasks
 
 - add `.csv` parser using a proper parsing library
@@ -222,6 +279,7 @@ Support generic file ingestion in a way that is flexible and safe.
 - implement field mapping UI
 - implement validation rules for required fields
 - implement normalization preview
+- implement import issue detection for accounting trust cases
 
 ### Acceptance criteria
 
@@ -229,6 +287,7 @@ Support generic file ingestion in a way that is flexible and safe.
 - Excel files with multiple sheets can be inspected and one sheet can be chosen
 - user can map source columns to canonical fields
 - user can see parsed row previews before import commit
+- user can see validation and trust issues before dashboard math is updated
 
 ## Workstream D: First preset importer
 
@@ -236,17 +295,48 @@ Support generic file ingestion in a way that is flexible and safe.
 
 Add one low-friction preset so the product is not generic-only.
 
+### Current status
+
+Partially implemented.
+
+Groww is the first preset path and supports CSV/XLSX ingestion with header aliases. It still needs user-visible template management, override flow, and import issue reporting for incomplete transaction history.
+
 ### Tasks
 
 - define first preset schema
 - implement preset auto-mapping
 - validate common sample files
 - allow users to override the preset mapping when headers drift
+- store preset mappings as editable workspace templates
 
 ### Acceptance criteria
 
 - selecting the preset meaningfully reduces setup work
 - the preset still falls back into the generic mapping flow when needed
+- preset imports produce visible warnings when transaction history is incomplete
+
+## Workstream G: Import review and trust issues
+
+### Objective
+
+Prevent incomplete broker files from producing clean-looking but untrusted P&L.
+
+### Tasks
+
+- detect sell-before-buy rows
+- detect sells greater than known quantity
+- detect missing cost basis
+- distinguish skipped rows from invalid rows
+- store issue codes on import rows
+- add import issues panel in admin/import history
+- add dashboard trust badges for partial or unavailable realized P&L
+
+### Acceptance criteria
+
+- unmatched sell cases are never silent
+- realized P&L is marked trusted, partial, or unavailable
+- users can see which source rows caused warnings
+- valid holdings can still be shown even when realized P&L is not trusted
 
 ## Workstream E: Product shell and UX
 
@@ -301,14 +391,16 @@ The following backlog is ordered by execution priority.
 | S1-06 | P0 | Implement proper CSV parser | Reliable CSV ingestion |
 | S1-07 | P0 | Implement XLSX workbook parser and sheet selection | Excel ingestion |
 | S1-08 | P0 | Define canonical holdings and transaction import schema | Normalized internal model |
-| S1-09 | P0 | Build generic mapping UI | User-controlled column mapping |
+| S1-09 | P0 | Build import issue detection for sell-before-buy, oversold, and missing cost-basis cases | Trust-aware import review foundation |
 | S1-10 | P0 | Build import preview and validation screen | Safe import review |
-| S1-11 | P1 | Save mapping templates | Reusable import setup |
-| S1-12 | P1 | Persist normalized imports and import history | Traceable import records |
-| S1-13 | P1 | Implement Groww preset importer | First low-friction preset |
-| S1-14 | P1 | Create basic import success and portfolio shell screens | Demoable UX |
-| S1-15 | P1 | Add parser and import tests | Confidence layer |
-| S1-16 | P2 | Research broker connected-import feasibility for Groww and Zerodha | Post-Sprint 1 recommendation |
+| S1-11 | P0 | Build generic mapping UI | User-controlled column mapping |
+| S1-12 | P1 | Save and manage mapping templates | Reusable import setup |
+| S1-13 | P1 | Persist normalized imports and import history | Traceable import records |
+| S1-14 | P1 | Implement Groww preset importer | First low-friction preset |
+| S1-15 | P1 | Create basic import success and portfolio shell screens | Demoable UX |
+| S1-16 | P1 | Add admin template manager for Groww/default/custom mappings | Broker template memory |
+| S1-17 | P1 | Add parser and import tests | Confidence layer |
+| S1-18 | P2 | Research broker connected-import feasibility for Groww and Zerodha | Post-Sprint 1 recommendation |
 
 ## Proposed Database Entities for Sprint 1
 
@@ -462,6 +554,33 @@ Optional:
 - rows missing required fields should not be committed silently
 - invalid rows should be captured in error records
 - partially valid files should import valid rows and report invalid rows clearly
+- transaction-history imports must detect sell-before-buy and more-sells-than-buys cases
+- rows that cannot support trusted realized P&L should be captured as warnings even when the transaction itself is valid
+- realized P&L must be marked trusted, partial, or unavailable based on import completeness
+
+### Import issue codes for Sprint 1
+
+Minimum issue codes:
+
+- `sell_before_buy`
+- `oversold_position`
+- `missing_cost_basis`
+- `invalid_required_value`
+- `invalid_transaction_side`
+- `skipped_order_status`
+
+### Template memory requirements for Sprint 1
+
+Mapping templates should become a visible admin/product concept, not just backend records.
+
+Minimum template manager capabilities:
+
+- list saved templates
+- show template name, broker/preset key, import kind, source file type, currency, and mapped fields
+- clone a preset into a workspace-owned custom template
+- edit mapped fields for a custom template
+- save a detected mapping after upload
+- show last-used import metadata when available
 
 ## Suggested Execution Order Inside the Sprint
 
@@ -480,12 +599,14 @@ Optional:
 
 ### Days 6 to 8
 
-- mapping UI
+- import issue detection
 - preview and validation UI
 - import persistence
 
 ### Days 9 to 10
 
+- mapping UI
+- template manager
 - preset importer
 - import history
 - tests
@@ -527,6 +648,8 @@ Sprint 1 is complete when:
 - a user can upload a CSV or XLSX file
 - a user can map fields and preview normalized data
 - a user can save a mapping template
+- a user can inspect saved broker/custom templates in admin
+- transaction-history imports show warnings for missing cost basis and unmatched sells
 - a user can commit an import and see it in import history
 - one preset importer exists
 - build and type health are stable enough to continue

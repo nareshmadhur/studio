@@ -49,6 +49,9 @@ const savePortfolioImportSchema = z.object({
   fileSize: z.number().int().nonnegative().optional(),
   mimeType: z.string().optional(),
   template: z.enum(['default', 'groww']),
+  sourceType: z.enum(['csv', 'xlsx']).default('csv'),
+  sheetName: z.string().optional(),
+  workbookSheets: z.array(z.string()).optional(),
   currency: z.enum(['USD', 'INR']),
   realizedProfit: z.number().optional(),
   assets: z.array(assetInputSchema),
@@ -152,6 +155,20 @@ function getErrorMessage(error: unknown) {
   return 'An unknown error occurred.';
 }
 
+function getValidationMessage(error: z.ZodError) {
+  return error.errors.map(issue => `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ');
+}
+
+function chunkArray<T>(items: T[], size: number) {
+  const chunks: T[][] = [];
+
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+
+  return chunks;
+}
+
 async function getAuthenticatedContext() {
   const supabase = await createClient();
   const {
@@ -207,6 +224,7 @@ async function ensureMappingTemplate(
   supabase: Awaited<ReturnType<typeof createClient>>,
   workspaceId: string,
   template: SavePortfolioImportInput['template'],
+  sourceType: SavePortfolioImportInput['sourceType'],
   currency: 'USD' | 'INR'
 ) {
   const mapping = getMappingDefinition(template, currency);
@@ -218,7 +236,7 @@ async function ensureMappingTemplate(
         workspace_id: workspaceId,
         name: mapping.name,
         import_kind: mapping.importKind,
-        source_type: 'csv',
+        source_type: sourceType,
         broker_key: mapping.brokerKey,
         template_key: mapping.templateKey,
         currency: mapping.currency,
@@ -369,15 +387,24 @@ export async function getDashboardBootstrap(): Promise<DashboardBootstrap> {
 }
 
 export async function savePortfolioImport(input: SavePortfolioImportInput) {
-  const parsedInput = savePortfolioImportSchema.parse(input);
-  const { supabase, user } = await getAuthenticatedContext();
-  const workspace = await ensureDefaultWorkspace(supabase, user.id, user.email);
+  const parsed = savePortfolioImportSchema.safeParse(input);
+
+  if (!parsed.success) {
+    return { ok: false as const, error: getValidationMessage(parsed.error) };
+  }
+
+  const parsedInput = parsed.data;
   const importKind = getImportKind(parsedInput.template);
   const validRows = parsedInput.sourceRows.filter(row => row.validationStatus === 'valid' || row.validationStatus === 'warning').length;
   const errorRows = parsedInput.sourceRows.filter(row => row.validationStatus === 'error').length;
+  let supabase: Awaited<ReturnType<typeof createClient>> | null = null;
   let importJobId: string | null = null;
 
   try {
+    const context = await getAuthenticatedContext();
+    supabase = context.supabase;
+    const workspace = await ensureDefaultWorkspace(supabase, context.user.id, context.user.email);
+
     if (workspace.base_currency !== parsedInput.currency) {
       const { error: workspaceError } = await supabase
         .from('workspaces')
@@ -393,6 +420,7 @@ export async function savePortfolioImport(input: SavePortfolioImportInput) {
       supabase,
       workspace.id,
       parsedInput.template,
+      parsedInput.sourceType,
       parsedInput.currency
     );
 
@@ -401,8 +429,12 @@ export async function savePortfolioImport(input: SavePortfolioImportInput) {
       .insert({
         workspace_id: workspace.id,
         file_name: parsedInput.fileName,
-        source_type: 'csv',
-        mime_type: parsedInput.mimeType ?? 'text/csv',
+        source_type: parsedInput.sourceType,
+        mime_type:
+          parsedInput.mimeType ??
+          (parsedInput.sourceType === 'xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'text/csv'),
         file_size_bytes: parsedInput.fileSize ?? null,
         row_count: parsedInput.sourceRows.length || parsedInput.transactions.length,
       })
@@ -418,6 +450,9 @@ export async function savePortfolioImport(input: SavePortfolioImportInput) {
       assetCount: parsedInput.assets.length,
       transactionCount: parsedInput.transactions.length,
       sourceTemplate: parsedInput.template,
+      sourceType: parsedInput.sourceType,
+      sheetName: parsedInput.sheetName ?? null,
+      workbookSheets: parsedInput.workbookSheets ?? [],
     };
 
     const { data: importJob, error: importJobError } = await supabase
@@ -444,31 +479,34 @@ export async function savePortfolioImport(input: SavePortfolioImportInput) {
 
     importJobId = importJob.id;
 
-    const { data: importedRows, error: importRowsError } = parsedInput.sourceRows.length
-      ? await supabase
-          .from('import_rows')
-          .insert(
-            parsedInput.sourceRows.map(row => ({
-              workspace_id: workspace.id,
-              import_job_id: importJob.id,
-              import_file_id: importFile.id,
-              source_row_number: row.rowNumber,
-              import_kind: row.importKind,
-              original_row: toJson(row.originalRow),
-              normalized_payload: row.normalizedPayload ? toJson(row.normalizedPayload) : null,
-              validation_status: row.validationStatus,
-              errors: toJson(row.errors),
-            }))
-          )
-          .select('id, source_row_number')
-      : { data: [], error: null };
+    const importedRows: { id: string; source_row_number: number }[] = [];
+    const importRowInputs = parsedInput.sourceRows.map(row => ({
+      workspace_id: workspace.id,
+      import_job_id: importJob.id,
+      import_file_id: importFile.id,
+      source_row_number: row.rowNumber,
+      import_kind: row.importKind,
+      original_row: toJson(row.originalRow),
+      normalized_payload: row.normalizedPayload ? toJson(row.normalizedPayload) : null,
+      validation_status: row.validationStatus,
+      errors: toJson(row.errors),
+    }));
 
-    if (importRowsError) {
-      throw importRowsError;
+    for (const importRowChunk of chunkArray(importRowInputs, 500)) {
+      const { data, error } = await supabase
+        .from('import_rows')
+        .insert(importRowChunk)
+        .select('id, source_row_number');
+
+      if (error) {
+        throw error;
+      }
+
+      importedRows.push(...(data ?? []));
     }
 
     const importRowIdByRowNumber = new Map(
-      (importedRows ?? []).map(row => [row.source_row_number, row.id])
+      importedRows.map(row => [row.source_row_number, row.id])
     );
 
     const assetByQuerySymbol = new Map(parsedInput.assets.map(asset => [asset.asset, asset]));
@@ -565,8 +603,7 @@ export async function savePortfolioImport(input: SavePortfolioImportInput) {
     }
 
     if (parsedInput.transactions.length > 0) {
-      const { error: transactionsError } = await supabase.from('portfolio_transactions').insert(
-        parsedInput.transactions.map(transaction => {
+      const transactionInputs = parsedInput.transactions.map(transaction => {
           const securityId = securityIdByQuerySymbol.get(transaction.asset);
 
           if (!securityId) {
@@ -588,11 +625,14 @@ export async function savePortfolioImport(input: SavePortfolioImportInput) {
             executed_at: new Date(transaction.date).toISOString(),
             source_row_number: transaction.sourceRowNumber ?? null,
           };
-        })
-      );
+        });
 
-      if (transactionsError) {
-        throw transactionsError;
+      for (const transactionChunk of chunkArray(transactionInputs, 500)) {
+        const { error: transactionsError } = await supabase.from('portfolio_transactions').insert(transactionChunk);
+
+        if (transactionsError) {
+          throw transactionsError;
+        }
       }
     }
 
@@ -611,7 +651,7 @@ export async function savePortfolioImport(input: SavePortfolioImportInput) {
     revalidatePath('/dashboard');
     return { ok: true as const, importJobId: importJob.id };
   } catch (error) {
-    if (importJobId) {
+    if (supabase && importJobId) {
       await supabase
         .from('import_jobs')
         .update({

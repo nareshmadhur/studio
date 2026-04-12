@@ -1,6 +1,6 @@
-# CSV Data Import Guide
+# Data Import Guide
 
-This document explains how the CSV parsing and data transformation works within the InvestView application. The goal is to take a raw CSV and convert it into a normalized import record that can be traced back to the source file, analyzed as a portfolio, and enriched with live market data.
+This document explains how CSV/XLSX parsing and data transformation work within the InvestView application. The goal is to take a raw import file and convert it into a normalized import record that can be traced back to the source file, analyzed as a portfolio, and enriched with live market data.
 
 ## Canonical Import Model
 
@@ -25,9 +25,11 @@ The most critical step in the process is generating a valid ticker symbol that c
 
 Our parser's primary job is to correctly construct this ticker from the data provided in your CSV file.
 
-## Supported CSV Templates
+## Supported Import Templates
 
-The application provides two primary CSV templates: `Default` and `Groww`.
+The application provides two primary import templates: `Default` and `Groww`.
+
+CSV files are parsed directly. XLSX workbooks are read with SheetJS, converted from the first worksheet that matches the selected template's expected headers, and then sent through the same normalized parser path.
 
 ### 1. Default Template
 
@@ -49,7 +51,7 @@ If a row in your CSV is `RELIANCE,NSE,...`, the resulting Yahoo Finance ticker w
 
 ### 2. Groww Template
 
-This template is specifically configured for transaction reports downloaded from the Groww platform. The Sprint 1 mapping is saved as a reusable Supabase mapping template.
+This template is specifically configured for transaction reports downloaded from the Groww platform. CSV exports and Groww's default XLSX workbook exports are supported. The Sprint 1 mapping is saved as a reusable Supabase mapping template.
 
 **Default Column Mapping:**
 - **displayName**: `Stock name` (The full name of the company, e.g., "Reliance Industries Ltd")

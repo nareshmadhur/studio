@@ -5,7 +5,8 @@ import { useState } from 'react';
 import Link from 'next/link';
 import type { Portfolio, Asset, Transaction } from '@/types';
 import { provideInvestmentSuggestions } from '@/ai/flows/provide-investment-suggestions';
-import { parseCSV, type CsvTemplate, type ParseResult } from '@/lib/csv-parser';
+import type { CsvTemplate } from '@/lib/csv-parser';
+import { parseImportFile } from '@/lib/import-file-reader';
 import { getYahooFinancePrice } from '@/app/admin/actions';
 import { signOut } from '@/app/auth/actions';
 import { savePortfolioImport } from './actions';
@@ -86,13 +87,9 @@ export default function DashboardClient({
       setPortfolio(null);
       setAiSuggestions(null);
       setInfoPaneView({ type: 'holdings' });
-      toast({ title: 'Processing File', description: 'Parsing your CSV and fetching live market data...' });
-      const reader = new FileReader();
-      
-      reader.onload = async (e) => {
-        try {
-          const text = e.target?.result as string;
-          const result: ParseResult = parseCSV(text, csvTemplate);
+      toast({ title: 'Processing File', description: 'Parsing your file and fetching live market data...' });
+      try {
+          const result = await parseImportFile(file, csvTemplate);
           
           if (result.error) throw new Error(result.error);
           if (result.assets.length === 0 && result.transactions.length === 0) {
@@ -108,20 +105,44 @@ export default function DashboardClient({
           toast({ title: 'Fetching Live Prices...', description: `Fetching market data for ${result.assets.length} assets.`})
           const assetsWithLivePrices = await fetchLivePrices(result.assets);
 
-          let finalPortfolio = calculatePortfolioMetrics(assetsWithLivePrices, result.transactions, currency, result.realizedProfit);
+          const finalPortfolio = calculatePortfolioMetrics(assetsWithLivePrices, result.transactions, currency, result.realizedProfit);
           const saveResult = await savePortfolioImport({
             fileName: file.name,
             fileSize: file.size,
-            mimeType: file.type || 'text/csv',
+            mimeType: file.type || undefined,
             template: csvTemplate,
+            sourceType: result.sourceType,
+            sheetName: result.sheetName,
+            workbookSheets: result.workbookSheets,
             currency,
             realizedProfit: result.realizedProfit ?? 0,
             assets: assetsWithLivePrices,
             transactions: result.transactions.map(transaction => ({
-              ...transaction,
+              asset: transaction.asset,
+              quantity: transaction.quantity,
+              price: transaction.price,
+              type: transaction.type,
+              assetType: transaction.assetType,
+              sourceRowNumber: transaction.sourceRowNumber,
               date: transaction.date.toISOString(),
             })),
-            sourceRows: result.sourceRows,
+            sourceRows: result.sourceRows.map(row => ({
+              rowNumber: row.rowNumber,
+              importKind: row.importKind,
+              originalRow: row.validationStatus === 'valid' ? {} : row.originalRow,
+              normalizedPayload: row.normalizedPayload
+                ? {
+                    asset: row.normalizedPayload.asset,
+                    side: row.normalizedPayload.side,
+                    quantity: row.normalizedPayload.quantity,
+                    unit_price: row.normalizedPayload.unit_price,
+                    executed_at: row.normalizedPayload.executed_at,
+                    status: row.normalizedPayload.status,
+                  }
+                : undefined,
+              validationStatus: row.validationStatus,
+              errors: row.errors,
+            })),
           });
 
           setPortfolio(finalPortfolio);
@@ -149,8 +170,6 @@ export default function DashboardClient({
         } finally {
           setIsParsing(false);
         }
-      };
-      reader.readAsText(file);
     }
     event.target.value = '';
   };
@@ -241,7 +260,7 @@ export default function DashboardClient({
                               <FileText className="mr-2 h-4 w-4" />
                             )}
                             <span className="truncate">
-                              {fileName || "Select a .csv file"}
+                              {fileName || "Select a .csv or .xlsx file"}
                             </span>
                           </div>
                         </Button>
@@ -249,7 +268,7 @@ export default function DashboardClient({
                       <Input
                         id="csv-upload"
                         type="file"
-                        accept=".csv"
+                        accept=".csv,.xlsx,.xls"
                         onChange={handleFileChange}
                         className="sr-only"
                         disabled={isParsing}
@@ -338,7 +357,7 @@ export default function DashboardClient({
               {!portfolio && !isParsing &&
                 <div className="text-center text-muted-foreground py-16 border-2 border-dashed rounded-lg">
                   <h3 className="text-lg font-semibold">Welcome to InvestView</h3>
-                  <p>Upload your portfolio CSV from the sidebar to visualize your investments.</p>
+                  <p>Upload your portfolio CSV or XLSX file from the sidebar to visualize your investments.</p>
                 </div>
               }
             </div>

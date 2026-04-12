@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import type { Asset, Transaction } from '@/types';
 import { parseCSV, type CsvTemplate, type ParseResult } from '@/lib/csv-parser';
+import { parseImportFile } from '@/lib/import-file-reader';
 import { getYahooFinancePrice } from './actions';
 
 
@@ -209,9 +210,7 @@ export default function AdminPage() {
     toast({ title: 'Price Fetch Complete', description: `${success.length} succeeded, ${failed.length} failed.` });
   }
 
-  const processCsvText = (text: string, template: CsvTemplate, isFromCache = false) => {
-    try {
-      const result: ParseResult = parseCSV(text, template);
+  const processParseResult = (result: ParseResult, template: CsvTemplate, isFromCache = false) => {
       setParsingLogs(result.logs || null);
       if (result.error) throw new Error(result.error);
       
@@ -232,6 +231,11 @@ export default function AdminPage() {
       } else {
         toast({ title: 'Loaded from Cache!', description: 'Last used data has been restored.'});
       }
+  };
+
+  const processCsvText = (text: string, template: CsvTemplate, isFromCache = false) => {
+    try {
+      processParseResult(parseCSV(text, template), template, isFromCache);
     } catch (error) {
       console.error(error);
       toast({
@@ -245,7 +249,7 @@ export default function AdminPage() {
     }
   };
 
-  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file) {
       setIsParsing(true);
@@ -254,19 +258,33 @@ export default function AdminPage() {
       setParsingLogs(null);
       setSelectedAsset(null);
       setPriceFetchSummary(null);
-      toast({ title: 'Processing File', description: 'Parsing your CSV file...' });
+      toast({ title: 'Processing File', description: 'Parsing your import file...' });
 
-      const reader = new FileReader();
-      reader.onload = async (e) => {
-        const text = e.target?.result as string;
-        localStorage.setItem('adminCsvData', JSON.stringify({
-            fileContent: text,
-            fileName: file.name,
-            template: csvTemplate,
-        }));
-        processCsvText(text, csvTemplate);
-      };
-      reader.readAsText(file);
+      try {
+        const result = await parseImportFile(file, csvTemplate);
+
+        if (result.sourceType === 'csv') {
+          localStorage.setItem('adminCsvData', JSON.stringify({
+              fileContent: await file.text(),
+              fileName: file.name,
+              template: csvTemplate,
+          }));
+        } else {
+          localStorage.removeItem('adminCsvData');
+        }
+
+        processParseResult(result, csvTemplate);
+      } catch (error) {
+        console.error(error);
+        toast({
+          variant: "destructive",
+          title: "Error parsing file",
+          description: error instanceof Error ? error.message : "An unknown error occurred.",
+        });
+        setAssets(null);
+      } finally {
+        setIsParsing(false);
+      }
     }
     event.target.value = '';
   };
@@ -331,7 +349,7 @@ export default function AdminPage() {
                     Aggregated Data Viewer
                 </CardTitle>
                 <CardDescription>
-                    Upload a CSV to see the aggregated, parsed data. The last uploaded file is remembered and prices are fetched automatically.
+                    Upload a CSV or XLSX file to see the aggregated, parsed data. CSV files are remembered locally and prices are fetched automatically.
                 </CardDescription>
                 </CardHeader>
                 <CardContent className="grid sm:grid-cols-1 md:grid-cols-2 items-center gap-4">
@@ -350,12 +368,12 @@ export default function AdminPage() {
                     <div className="flex items-center">
                         {isParsing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FileText className="mr-2 h-4 w-4" />}
                         <span className="truncate">
-                            {fileName || "Click to select a .csv file"}
+                            {fileName || "Click to select a .csv or .xlsx file"}
                         </span>
                     </div>
                     </Button>
                 </label>
-                <Input id="csv-upload" type="file" accept=".csv" onChange={handleFileChange} className="sr-only" disabled={isParsing} />
+                <Input id="csv-upload" type="file" accept=".csv,.xlsx,.xls" onChange={handleFileChange} className="sr-only" disabled={isParsing} />
 
                 </CardContent>
             </Card>
@@ -435,7 +453,7 @@ export default function AdminPage() {
                 <Card>
                     <CardHeader>
                         <CardTitle>Parsing Logs</CardTitle>
-                        <CardDescription>Detailed step-by-step process of how the CSV file was parsed.</CardDescription>
+                        <CardDescription>Detailed step-by-step process of how the import file was parsed.</CardDescription>
                     </CardHeader>
                     <CardContent>
                         <Accordion type="single" collapsible className="w-full">
