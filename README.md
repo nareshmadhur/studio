@@ -32,14 +32,16 @@ InvestView is a sophisticated, interactive web application designed to help user
 - **Charting**: Recharts
 - **AI/Generative**: Google Gemini via Genkit
 - **State Management**: React Hooks (useState, useMemo, useEffect) & Context API for theming.
-- **Data Persistence**: Browser `localStorage` is used to remember the user's last uploaded portfolio and theme preference, providing a seamless experience across sessions.
+- **Data Persistence**: Supabase stores authenticated workspaces, reusable import mappings, import files/jobs, row-level validation results, canonical holdings, and canonical transactions.
 
 ### Core Architectural Concepts
 
-1.  **Client-Side Rendering and Processing**: The entire application is client-centric. CSV parsing, portfolio calculations, and state management all happen within the user's browser. This makes the application fast, private, and scalable, as no sensitive financial data is ever sent to a server.
-2.  **Server Actions for Data Fetching**: Next.js Server Actions (`'use server'`) are used for the single task of fetching live stock prices from the Yahoo Finance API. This is a secure and efficient way to interact with external data sources without exposing API keys or complex logic to the client.
-3.  **Component-Based Design**: The UI is broken down into reusable React components located in `src/components`. This includes UI primitives (`/ui`), dashboard-specific components (`/investview`), and a theme provider.
-4.  **Genkit for AI**: AI functionality is neatly encapsulated in `src/ai/flows`. The `provide-investment-suggestions.ts` flow defines the prompt, input/output schemas (using Zod), and the logic for interacting with the Gemini model.
+1.  **Authenticated Workspace Flow**: Supabase Auth gates the dashboard and admin routes. Each user gets one default portfolio workspace for Sprint 1.
+2.  **Hybrid Import Processing**: CSV parsing, portfolio calculations, and live-price enrichment still happen in the browser for fast feedback. The normalized import result is then persisted through server actions.
+3.  **Canonical Import Storage**: Uploads are saved as import files and import jobs. Each parsed source row stores its original row number, original values, normalized payload, validation status, and validation errors.
+4.  **Server Actions for Data Fetching and Persistence**: Next.js Server Actions (`'use server'`) fetch live stock prices from Yahoo Finance and write authenticated import records to Supabase.
+5.  **Component-Based Design**: The UI is broken down into reusable React components located in `src/components`. This includes UI primitives (`/ui`), dashboard-specific components (`/investview`), and a theme provider.
+6.  **Genkit for AI**: AI functionality is neatly encapsulated in `src/ai/flows`. The `provide-investment-suggestions.ts` flow defines the prompt, input/output schemas (using Zod), and the logic for interacting with the Gemini model.
 
 ## How It Works: From CSV to Dashboard
 
@@ -50,8 +52,9 @@ InvestView is a sophisticated, interactive web application designed to help user
     - It generates a unique, queryable `asset` ticker (e.g., `RELIANCE.NS`) for API calls.
 3.  **Fetch Live Prices**: Once the assets are parsed, a Server Action (`getYahooFinancePrice`) is triggered for each asset. It calls the Yahoo Finance API to get the latest market price.
 4.  **Calculate Metrics**: With live prices, the application calculates the final portfolio metrics: total current value, unrealized P/L, top gainers/losers, etc.
-5.  **Render Dashboard**: The complete `Portfolio` object is passed to the main page components, which render the KPI cards, charts, and the dynamic "Info Pane."
-6.  **Interact**: The user can then click on various UI elements to trigger state updates, which dynamically changes the view in the "Info Pane" to show more granular details.
+5.  **Persist Import**: The normalized rows, validation output, reusable mapping, current holdings, and transactions are saved to Supabase under the authenticated workspace.
+6.  **Render Dashboard**: The complete `Portfolio` object is passed to the main page components, which render the KPI cards, charts, and the dynamic "Info Pane."
+7.  **Interact**: The user can then click on various UI elements to trigger state updates, which dynamically changes the view in the "Info Pane" to show more granular details.
 
 ## Getting Started
 
@@ -62,11 +65,15 @@ To run this project locally:
     npm install
     ```
 2.  **Set Up Environment Variables**:
-    Create a `.env` file in the root of the project and add your Google AI API key for Genkit to work:
+    Create a `.env` file in the root of the project:
     ```
-    GEMINI_API_KEY=YOUR_API_KEY_HERE
+    NEXT_PUBLIC_SUPABASE_URL=YOUR_SUPABASE_PROJECT_URL
+    NEXT_PUBLIC_SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_KEY
+    GEMINI_API_KEY=YOUR_GOOGLE_AI_KEY
     ```
-3.  **Run the Development Server**:
+3.  **Apply the Supabase Migration**:
+    Apply `supabase/migrations/20260412000000_app_and_import_foundation.sql` to your Supabase project. The migration creates the workspace, auth-scoped import, canonical holdings, and canonical transaction tables.
+4.  **Run the Development Server**:
     ```bash
     npm run dev
     ```

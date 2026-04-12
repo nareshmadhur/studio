@@ -1,5 +1,6 @@
 
-import { type Asset, type Transaction, type GrowwSchemaMapping, type ParsingLogs, type StructuredLog } from '@/types';
+import { type Asset, type Transaction, type GrowwSchemaMapping, type ParsingLogs } from '@/types';
+import type { ImportKind, ImportValidationError, ParsedImportRow, ValidationStatus } from '@/types/import-model';
 
 export type CsvTemplate = 'default' | 'groww';
 
@@ -9,6 +10,7 @@ export type ParseResult = {
   error?: string;
   logs: ParsingLogs;
   realizedProfit?: number;
+  sourceRows: ParsedImportRow[];
 };
 
 const initialLogs = (): ParsingLogs => ({
@@ -17,12 +19,43 @@ const initialLogs = (): ParsingLogs => ({
   summary: [],
 });
 
+const createOriginalRow = (headers: string[], data: string[]) => {
+  return headers.reduce<Record<string, string>>((row, header, index) => {
+    row[header || `column_${index + 1}`] = data[index] ?? '';
+    return row;
+  }, {});
+};
+
+const createSourceRow = ({
+  rowNumber,
+  importKind,
+  originalRow,
+  validationStatus,
+  errors = [],
+  normalizedPayload,
+}: {
+  rowNumber: number;
+  importKind: ImportKind;
+  originalRow: Record<string, string>;
+  validationStatus: ValidationStatus;
+  errors?: ImportValidationError[];
+  normalizedPayload?: Record<string, unknown>;
+}): ParsedImportRow => ({
+  rowNumber,
+  importKind,
+  originalRow,
+  validationStatus,
+  errors,
+  normalizedPayload,
+});
+
 const parseDefault = (lines: string[]): ParseResult => {
   const logs: ParsingLogs = initialLogs();
+  const sourceRows: ParsedImportRow[] = [];
   if (lines.length < 2) {
     const error = 'CSV file must contain a header row and at least one data row.';
     logs.setup.push(`Error: ${error}`);
-    return { assets: [], transactions: [], error, logs };
+    return { assets: [], transactions: [], error, logs, sourceRows };
   }
 
   const headers = lines[0].split(',').map(h => h.trim());
@@ -33,7 +66,7 @@ const parseDefault = (lines: string[]): ParseResult => {
   if (missingHeaders.length > 0) {
     const error = `Invalid CSV headers. Missing required headers: ${missingHeaders.join(', ')}`;
     logs.setup.push(`Error: ${error}`);
-    return { assets: [], transactions: [], error, logs };
+    return { assets: [], transactions: [], error, logs, sourceRows };
   }
 
   const symbolIndex = headers.indexOf('Symbol');
@@ -51,26 +84,44 @@ const parseDefault = (lines: string[]): ParseResult => {
     if (!line.trim()) continue;
     
     const data = line.split(',');
-    const symbol = data[symbolIndex].trim();
-    const exchange = data[exchangeIndex].trim();
-    const assetName = `${symbol}.${exchange}`;
+    const rowNumber = i + 1;
+    const originalRow = createOriginalRow(headers, data.map(value => value.trim()));
+    const symbol = data[symbolIndex]?.trim() ?? '';
+    const exchange = data[exchangeIndex]?.trim() ?? '';
+    const assetName = symbol && exchange ? `${symbol}.${exchange}` : `Row ${rowNumber}`;
 
     if (!logs.assetLogs[assetName]) {
       logs.assetLogs[assetName] = { logs: [], transactions: [] };
     }
     const assetLogs = logs.assetLogs[assetName].logs;
-    assetLogs.push({ step: `Row ${i + 1}`, action: 'Read', details: `Raw data: [${data.join(', ')}]`, result: '' });
+    assetLogs.push({ step: `Row ${rowNumber}`, action: 'Read', details: `Raw data: [${data.join(', ')}]`, result: '' });
 
     if (data.length < headers.length) {
-       assetLogs.push({ step: `Row ${i + 1}`, action: 'Validate', details: `Malformed row. Expected ${headers.length}, got ${data.length}`, result: 'Skipped' });
+       const message = `Malformed row. Expected ${headers.length}, got ${data.length}`;
+       assetLogs.push({ step: `Row ${rowNumber}`, action: 'Validate', details: message, result: 'Skipped' });
+       sourceRows.push(createSourceRow({
+        rowNumber,
+        importKind: 'holdings_snapshot',
+        originalRow,
+        validationStatus: 'error',
+        errors: [{ code: 'malformed_row', message }],
+       }));
        continue;
     }
     
-    assetLogs.push({ step: `Row ${i + 1}`, action: 'Construct Ticker', details: `Using Symbol: "${symbol}" and Exchange: "${exchange}"`, result: `Yahoo Ticker: "${assetName}"` });
+    assetLogs.push({ step: `Row ${rowNumber}`, action: 'Construct Ticker', details: `Using Symbol: "${symbol}" and Exchange: "${exchange}"`, result: `Yahoo Ticker: "${assetName}"` });
 
     const assetType = data[assetTypeIndex].trim() as Asset['assetType'];
     if (assetType !== 'Stock' && assetType !== 'Cryptocurrency' && assetType !== 'Commodity') {
-      assetLogs.push({ step: `Row ${i + 1}`, action: 'Validate', details: `Invalid AssetType: ${assetType}`, result: 'Skipped' });
+      const message = `Invalid AssetType: ${assetType}`;
+      assetLogs.push({ step: `Row ${rowNumber}`, action: 'Validate', details: message, result: 'Skipped' });
+      sourceRows.push(createSourceRow({
+        rowNumber,
+        importKind: 'holdings_snapshot',
+        originalRow,
+        validationStatus: 'error',
+        errors: [{ code: 'invalid_asset_type', field: 'AssetType', message }],
+      }));
       continue;
     }
 
@@ -79,7 +130,15 @@ const parseDefault = (lines: string[]): ParseResult => {
     const date = dateIndex !== -1 && data[dateIndex] ? new Date(data[dateIndex].trim()) : new Date();
 
     if (isNaN(quantity) || isNaN(purchasePrice)) {
-      assetLogs.push({ step: `Row ${i + 1}`, action: 'Validate', details: `Invalid number format in row.`, result: 'Skipped' });
+      const message = 'Invalid number format in row.';
+      assetLogs.push({ step: `Row ${rowNumber}`, action: 'Validate', details: message, result: 'Skipped' });
+      sourceRows.push(createSourceRow({
+        rowNumber,
+        importKind: 'holdings_snapshot',
+        originalRow,
+        validationStatus: 'error',
+        errors: [{ code: 'invalid_number', message }],
+      }));
       continue;
     }
     
@@ -90,13 +149,36 @@ const parseDefault = (lines: string[]): ParseResult => {
     holdings[assetName].quantity += quantity;
     holdings[assetName].totalCost += quantity * purchasePrice;
 
+    const normalizedPayload = {
+      security_symbol: symbol,
+      exchange,
+      display_name: symbol,
+      asset: assetName,
+      quantity,
+      average_cost: purchasePrice,
+      unit_price: purchasePrice,
+      side: 'BUY',
+      asset_class: assetType,
+      executed_at: date.toISOString(),
+    };
+
     const transaction = {
         asset: assetName, quantity, price: purchasePrice,
         type: 'BUY' as 'BUY' | 'SELL', date, assetType,
+        sourceRowNumber: rowNumber,
+        originalRow,
+        importKind: 'holdings_snapshot' as const,
     };
     allTransactions.push(transaction);
     logs.assetLogs[assetName].transactions.push(transaction);
-    assetLogs.push({ step: `Row ${i + 1}`, action: 'Aggregate', details: `Aggregating values for ${assetName}.`, result: `New Qty: ${holdings[assetName].quantity}` });
+    sourceRows.push(createSourceRow({
+      rowNumber,
+      importKind: 'holdings_snapshot',
+      originalRow,
+      validationStatus: 'valid',
+      normalizedPayload,
+    }));
+    assetLogs.push({ step: `Row ${rowNumber}`, action: 'Aggregate', details: `Aggregating values for ${assetName}.`, result: `New Qty: ${holdings[assetName].quantity}` });
   }
 
   const assets: Asset[] = Object.entries(holdings).map(([assetName, holding]) => ({
@@ -105,11 +187,14 @@ const parseDefault = (lines: string[]): ParseResult => {
       quantity: holding.quantity,
       purchasePrice: holding.totalCost / holding.quantity,
       currentPrice: holding.totalCost / holding.quantity, 
-      assetType: holding.assetType
+      assetType: holding.assetType,
+      sourceRowNumbers: allTransactions
+        .filter(transaction => transaction.asset === assetName && transaction.sourceRowNumber)
+        .map(transaction => transaction.sourceRowNumber as number),
   }));
 
   logs.summary.push(`Finished processing. Total assets found: ${assets.length}. Total transactions: ${allTransactions.length}.`);
-  return { assets, transactions: allTransactions, logs };
+  return { assets, transactions: allTransactions, logs, sourceRows };
 }
 
 function parseGrowwDate(dateStr: string): Date | null {
@@ -133,10 +218,11 @@ function parseGrowwDate(dateStr: string): Date | null {
 
 const parseGroww = (lines: string[]): ParseResult => {
     const logs: ParsingLogs = initialLogs();
+    const sourceRows: ParsedImportRow[] = [];
     if (lines.length === 0) {
         const error = 'The uploaded Groww CSV file is empty.';
         logs.setup.push(`Error: ${error}`);
-        return { assets: [], transactions: [], error, logs };
+        return { assets: [], transactions: [], error, logs, sourceRows };
     }
     
     const delimiter = lines[0].includes('\t') ? '\t' : ',';
@@ -148,7 +234,7 @@ const parseGroww = (lines: string[]): ParseResult => {
     if (lines.length < 2) {
         const error = 'Groww CSV file must contain a header row and at least one data row.';
         logs.setup.push(`Error: ${error}`);
-        return { assets: [], transactions: [], error, logs };
+        return { assets: [], transactions: [], error, logs, sourceRows };
     }
     
     // Hardcoded schema for Groww as the configuration UI is removed.
@@ -163,7 +249,7 @@ const parseGroww = (lines: string[]): ParseResult => {
     if (missingHeaders.length > 0) {
         const error = `Invalid Groww CSV headers. Your file is missing columns that are expected by the current schema mapping: ${missingHeaders.join(', ')}. Please configure the schema in the Admin Panel if your column names differ.`;
         logs.setup.push(`Error: ${error}`);
-        return { assets: [], transactions: [], error, logs };
+        return { assets: [], transactions: [], error, logs, sourceRows };
     }
 
     const displayNameIndex = headers.indexOf(mapping.displayName);
@@ -184,31 +270,49 @@ const parseGroww = (lines: string[]): ParseResult => {
         if (!line.trim()) continue;
 
         const data = line.split(delimiter).map(d => d.trim().replace(/"/g, ''));
-        
-        const symbol = data[symbolIndex];
-        const exchange = data[exchangeIndex];
-        const displayName = data[displayNameIndex];
-        const assetName = `${symbol}.${exchange}`;
+        const rowNumber = i + 1;
+        const originalRow = createOriginalRow(headers, data);
+        const symbol = data[symbolIndex] ?? '';
+        const exchange = data[exchangeIndex] ?? '';
+        const displayName = data[displayNameIndex] ?? symbol;
+        const assetName = symbol && exchange ? `${symbol}.${exchange}` : `Row ${rowNumber}`;
 
         if (!logs.assetLogs[assetName]) {
           logs.assetLogs[assetName] = { logs: [], transactions: [] };
         }
         
         const assetLogs = logs.assetLogs[assetName].logs;
-        assetLogs.push({ step: `Row ${i + 1}`, action: 'Read', details: `Raw data: [${data.join(', ')}]`, result: '' });
+        assetLogs.push({ step: `Row ${rowNumber}`, action: 'Read', details: `Raw data: [${data.join(', ')}]`, result: '' });
         
         if (data.length < headers.length) {
-            assetLogs.push({ step: `Row ${i + 1}`, action: 'Validate', details: `Malformed row.`, result: 'Skipped' });
+            const message = 'Malformed row.';
+            assetLogs.push({ step: `Row ${rowNumber}`, action: 'Validate', details: message, result: 'Skipped' });
+            sourceRows.push(createSourceRow({
+              rowNumber,
+              importKind: 'transaction_history',
+              originalRow,
+              validationStatus: 'error',
+              errors: [{ code: 'malformed_row', message }],
+            }));
             continue;
         }
 
         const status = data[statusIndex].toUpperCase();
         if (status !== 'EXECUTED') {
-            assetLogs.push({ step: `Row ${i + 1}`, action: 'Validate', details: `Order status is "${status}", not "EXECUTED"`, result: 'Skipped' });
+            const message = `Order status is "${status}", not "EXECUTED"`;
+            assetLogs.push({ step: `Row ${rowNumber}`, action: 'Validate', details: message, result: 'Skipped' });
+            sourceRows.push(createSourceRow({
+              rowNumber,
+              importKind: 'transaction_history',
+              originalRow,
+              validationStatus: 'skipped',
+              errors: [{ code: 'order_not_executed', field: mapping.status, message }],
+              normalizedPayload: { status },
+            }));
             continue;
         }
         
-        assetLogs.push({ step: `Row ${i + 1}`, action: 'Construct Ticker', details: `Using Symbol: "${symbol}" and Exchange: "${exchange}"`, result: `Yahoo Ticker: "${assetName}"` });
+        assetLogs.push({ step: `Row ${rowNumber}`, action: 'Construct Ticker', details: `Using Symbol: "${symbol}" and Exchange: "${exchange}"`, result: `Yahoo Ticker: "${assetName}"` });
 
         const quantity = parseFloat(data[quantityIndex]);
         const totalValue = parseFloat(data[priceIndex]);
@@ -217,26 +321,72 @@ const parseGroww = (lines: string[]): ParseResult => {
         const date = parseGrowwDate(dateStr);
         
         if (!assetName || !symbol || !exchange || isNaN(quantity) || quantity === 0 || isNaN(totalValue) || !date || isNaN(date.getTime())) {
-            assetLogs.push({ step: `Row ${i + 1}`, action: 'Validate', details: `Invalid number, date, or name. Qty: ${quantity}, Val: ${totalValue}, Date: ${dateStr}, Symbol: ${symbol}, Exchange: ${exchange}`, result: 'Skipped' });
+            const message = `Invalid number, date, or name. Qty: ${quantity}, Val: ${totalValue}, Date: ${dateStr}, Symbol: ${symbol}, Exchange: ${exchange}`;
+            assetLogs.push({ step: `Row ${rowNumber}`, action: 'Validate', details: message, result: 'Skipped' });
+            sourceRows.push(createSourceRow({
+              rowNumber,
+              importKind: 'transaction_history',
+              originalRow,
+              validationStatus: 'error',
+              errors: [{ code: 'invalid_required_value', message }],
+            }));
             continue;
         }
 
         if (type !== 'BUY' && type !== 'SELL') {
-            assetLogs.push({ step: `Row ${i + 1}`, action: 'Validate', details: `Invalid transaction type: "${type}"`, result: 'Skipped' });
+            const message = `Invalid transaction type: "${type}"`;
+            assetLogs.push({ step: `Row ${rowNumber}`, action: 'Validate', details: message, result: 'Skipped' });
+            sourceRows.push(createSourceRow({
+              rowNumber,
+              importKind: 'transaction_history',
+              originalRow,
+              validationStatus: 'error',
+              errors: [{ code: 'invalid_transaction_side', field: mapping.type, message }],
+            }));
             continue;
         }
         
         const pricePerShare = totalValue / quantity;
-        const transaction = { asset: assetName, quantity, price: pricePerShare, type: type as 'BUY' | 'SELL', date, assetType: 'Stock' as 'Stock' };
+        const normalizedPayload = {
+          security_symbol: symbol,
+          exchange,
+          display_name: displayName,
+          asset: assetName,
+          side: type,
+          quantity,
+          unit_price: pricePerShare,
+          gross_amount: totalValue,
+          executed_at: date.toISOString(),
+          asset_class: 'Stock',
+          status,
+        };
+        const transaction = {
+          asset: assetName,
+          quantity,
+          price: pricePerShare,
+          type: type as 'BUY' | 'SELL',
+          date,
+          assetType: 'Stock' as 'Stock',
+          sourceRowNumber: rowNumber,
+          originalRow,
+          importKind: 'transaction_history' as const,
+        };
         transactions.push(transaction);
         logs.assetLogs[assetName].transactions.push(transaction);
+        sourceRows.push(createSourceRow({
+          rowNumber,
+          importKind: 'transaction_history',
+          originalRow,
+          validationStatus: 'valid',
+          normalizedPayload,
+        }));
 
         if (!holdings[assetName]) {
             holdings[assetName] = { displayName, quantity: 0, totalCost: 0 };
         }
         const holding = holdings[assetName];
         
-        assetLogs.push({ step: `Row ${i + 1}`, action: 'Aggregate', details: `Type: ${type}, Qty: ${quantity}, Price: ${pricePerShare}`, result: '' });
+        assetLogs.push({ step: `Row ${rowNumber}`, action: 'Aggregate', details: `Type: ${type}, Qty: ${quantity}, Price: ${pricePerShare}`, result: '' });
 
         if (type === 'BUY') {
             holding.quantity += quantity;
@@ -259,7 +409,7 @@ const parseGroww = (lines: string[]): ParseResult => {
                 holding.totalCost = 0;
             }
         }
-        assetLogs.push({ step: `Row ${i + 1}`, action: 'Aggregate', details: `Aggregation complete for ${assetName}.`, result: `New Qty: ${holding.quantity}` });
+        assetLogs.push({ step: `Row ${rowNumber}`, action: 'Aggregate', details: `Aggregation complete for ${assetName}.`, result: `New Qty: ${holding.quantity}` });
 
     }
 
@@ -274,19 +424,22 @@ const parseGroww = (lines: string[]): ParseResult => {
                 purchasePrice: averagePrice,
                 currentPrice: averagePrice,
                 assetType: 'Stock',
+                sourceRowNumbers: transactions
+                  .filter(transaction => transaction.asset === assetName && transaction.sourceRowNumber)
+                  .map(transaction => transaction.sourceRowNumber as number),
             };
             return finalAsset;
         });
 
     logs.summary.push(`Finished processing. Total aggregated assets: ${assets.length}. Total transactions: ${transactions.length}. Realized Profit: ${realizedProfit.toFixed(2)}`);
-    return { assets, transactions, logs, realizedProfit };
+    return { assets, transactions, logs, realizedProfit, sourceRows };
 };
 
 
 export const parseCSV = (csvText: string, template: CsvTemplate = 'default'): ParseResult => {
   if (!csvText) {
     const error = 'The uploaded CSV file is empty.';
-    return { assets: [], transactions: [], error, logs: { setup: [`Error: ${error}`], assetLogs: {}, summary: [] } };
+    return { assets: [], transactions: [], error, logs: { setup: [`Error: ${error}`], assetLogs: {}, summary: [] }, sourceRows: [] };
   }
   const lines = csvText.trim().split(/\r?\n/);
   

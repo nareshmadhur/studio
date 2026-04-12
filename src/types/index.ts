@@ -1,5 +1,6 @@
 
 import { z } from 'zod';
+import type { ImportKind, ParsedImportRow } from './import-model';
 
 export type Transaction = {
   asset: string;
@@ -8,6 +9,9 @@ export type Transaction = {
   type: 'BUY' | 'SELL';
   date: Date;
   assetType: 'Stock' | 'Cryptocurrency' | 'Commodity';
+  sourceRowNumber?: number;
+  originalRow?: Record<string, string>;
+  importKind?: ImportKind;
 };
 
 export type Asset = {
@@ -17,6 +21,7 @@ export type Asset = {
   purchasePrice: number; // Average purchase price
   currentPrice: number;
   assetType: 'Stock' | 'Cryptocurrency' | 'Commodity';
+  sourceRowNumbers?: number[];
 };
 
 export type Portfolio = {
@@ -55,5 +60,7 @@ export type ParsingLogs = {
   assetLogs: Record<string, AssetLog>;
   summary: string[];
 }
+
+export type { ParsedImportRow };
 
     

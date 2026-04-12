@@ -1,6 +1,20 @@
 # CSV Data Import Guide
 
-This document explains how the CSV parsing and data transformation works within the InvestView application. The goal is to take a raw transaction CSV and convert it into a structured format that can be used to analyze a portfolio and fetch live market data.
+This document explains how the CSV parsing and data transformation works within the InvestView application. The goal is to take a raw CSV and convert it into a normalized import record that can be traced back to the source file, analyzed as a portfolio, and enriched with live market data.
+
+## Canonical Import Model
+
+Every upload is represented as:
+
+- `import_files`: the source file metadata
+- `import_jobs`: one parsing/import attempt for that file
+- `mapping_templates`: the reusable column mapping used for the import
+- `import_rows`: row-level original values, normalized payload, validation status, and validation errors
+- `securities`: normalized security identifiers used by holdings and transactions
+- `portfolio_holdings`: the current holdings snapshot for the workspace
+- `portfolio_transactions`: canonical BUY/SELL transactions linked back to imported rows when transaction history is available
+
+`Default` imports are treated as `holdings_snapshot` imports. `Groww` imports are treated as `transaction_history` imports.
 
 ## Key Transformation: Ticker Generation
 
@@ -35,7 +49,7 @@ If a row in your CSV is `RELIANCE,NSE,...`, the resulting Yahoo Finance ticker w
 
 ### 2. Groww Template
 
-This template is specifically configured for transaction reports downloaded from the Groww platform. Since Groww reports may have different column names, the Admin Panel provides a **Schema Configuration** section where you can map the column names in your file to the fields the application needs.
+This template is specifically configured for transaction reports downloaded from the Groww platform. The Sprint 1 mapping is saved as a reusable Supabase mapping template.
 
 **Default Column Mapping:**
 - **displayName**: `Stock name` (The full name of the company, e.g., "Reliance Industries Ltd")
@@ -51,6 +65,6 @@ This template is specifically configured for transaction reports downloaded from
 Just like the default template, the parser concatenates the column you've mapped to `symbol` and the one you've mapped to `exchange`.
 `Ticker = {Symbol}.{Exchange}`
 
-It is crucial that your Groww CSV contains columns for both the stock symbol and its exchange so the parser can build the correct query ticker. If your file's columns are named differently (e.g., "Ticker" instead of "Symbol"), you must update the mapping in the Admin Panel's "Groww Schema Configuration" section before uploading your file.
+It is crucial that your Groww CSV contains columns for both the stock symbol and its exchange so the parser can build the correct query ticker.
 
     

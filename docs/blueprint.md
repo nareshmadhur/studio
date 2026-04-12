@@ -1,5 +1,8 @@
 # **App Name**: InvestView
 
+> Historical planning note: this file captures the original concept direction.
+> The active product status, vision, and implementation plan now live in `docs/product-spec.md`.
+
 ## Core Features:
 
 - Portfolio Upload: Enable users to upload investment portfolio data via CSV or Excel files.
