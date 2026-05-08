@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import Link from 'next/link';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createClient } from '@/lib/supabase/server';
 import { signInWithPassword, signUpWithPassword } from '../actions';
@@ -80,7 +81,12 @@ export default async function SignInPage({ searchParams }: SignInPageProps) {
                   <Input id="email" name="email" type="email" autoComplete="email" required />
                 </div>
                 <div className="space-y-2">
-                  <Label htmlFor="password">Password</Label>
+                  <div className="flex items-center justify-between gap-3">
+                    <Label htmlFor="password">Password</Label>
+                    <Link href="/auth/forgot-password" className="text-sm font-medium text-primary underline-offset-4 hover:underline">
+                      Forgot password?
+                    </Link>
+                  </div>
                   <Input id="password" name="password" type="password" autoComplete="current-password" required />
                 </div>
                 <Button type="submit" className="w-full" disabled={!configured}>
